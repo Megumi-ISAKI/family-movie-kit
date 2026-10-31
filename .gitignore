@@ -1,0 +1,13 @@
+# 個人の素材・作業ファイル・完成した動画はリポジトリに入れない
+作業/*
+!作業/.gitkeep
+成果物/*
+!成果物/.gitkeep
+*.mov
+*.MOV
+*.mp4
+*.m4v
+*.mp3
+*.wav
+.DS_Store
+__pycache__/
