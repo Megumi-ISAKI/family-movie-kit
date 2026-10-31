@@ -27,7 +27,8 @@ XFADE = 0.5                         # クロスフェード
 DIP = 0.4                           # 白へのフェード
 OPEN_FADE, END_FADE = 1.0, 1.5
 BGM_IN, BGM_OUT = 1.0, 3.0
-BGM_GAIN = -12                      # 素のBGMの音量（dB・plan の bgm[].gain で上書き）。声のある区間はサイドチェーンでさらに下げる
+BGM_LOOP = 3.0                      # 曲が足りないときにつなぎ直すクロスフェード（秒）
+BGM_GAIN = -20                      # 素のBGMの音量（dB・plan の bgm[].gain で上書き）。声のある区間はサイドチェーンでさらに下げる
 CHAPTER_BG, CHAPTER_INK = "0xFFF6EC", "0x5A4636"
 TP_SET = -2.0                       # AAC にするとピークが少し上がるので、規定（−1.5 dBTP）より低めに合わせる
 DEFAULT_DUR = {"opening": 4.0, "chapter": 2.5, "ending": 5.0}
@@ -223,20 +224,35 @@ class Renderer:
         bgm = self.plan.get("bgm", [])
         if bgm:
             src = ROOT / bgm[0]["src"]
-            inputs += ["-i", str(src)]
+            start = bgm[0].get("from", 0)
+            # 曲が動画より短ければ、同じ曲をクロスフェードでつないで足りる長さにする（編集ルール §6）
+            length = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                str(src)]).stdout)
+            copies = 1
+            while start + total > copies * length - (copies - 1) * BGM_LOOP:
+                copies += 1
             n = len(segs)
-            parts.append(f"{cur_a}asplit[main][sc]")
-            parts.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo,atrim={bgm[0].get('from', 0)}:"
-                         f"{bgm[0].get('from', 0) + total:.3f},asetpts=PTS-STARTPTS,volume={bgm[0].get('gain', BGM_GAIN)}dB,"
+            inputs += ["-i", str(src)] * copies
+            parts.append(f"{cur_a}asplit=3[main][sc][dry]")
+            for k in range(copies):
+                parts.append(f"[{n + k}:a]aresample=48000,aformat=channel_layouts=stereo[b{k}]")
+            song = "[b0]"
+            for k in range(1, copies):
+                parts.append(f"{song}[b{k}]acrossfade=d={BGM_LOOP}:c1=tri:c2=tri[bl{k}]")
+                song = f"[bl{k}]"
+            parts.append(f"{song}atrim={start}:"
+                         f"{start + total:.3f},asetpts=PTS-STARTPTS,volume={bgm[0].get('gain', BGM_GAIN)}dB,"
                          f"afade=t=in:d={BGM_IN},afade=t=out:st={total - BGM_OUT:.3f}:d={BGM_OUT}[bgm]")
             parts.append("[bgm][sc]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=600[duck]")
             parts.append("[main][duck]amix=inputs=2:normalize=0:duration=first[mix]")
             cur_a = "[mix]"
         (self.tmp / "assemble.txt").write_text(";".join(parts), encoding="utf-8")
         out = self.tmp / "assembled.mkv"
+        (self.tmp / "dry.wav").unlink(missing_ok=True)
         run(["ffmpeg", "-v", "error", "-y", *inputs, "-/filter_complex", "assemble.txt",
              "-map", cur_v, "-map", cur_a, "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
-             "-c:a", "pcm_s16le", out.name], cwd=self.tmp)
+             "-c:a", "pcm_s16le", out.name,
+             *(["-map", "[dry]", "-c:a", "pcm_s16le", "dry.wav"] if bgm else [])], cwd=self.tmp)
         return out, total
 
 
@@ -246,6 +262,14 @@ def loudnorm_json(stderr):
 
 
 def loudnorm_args(src, target):
+    # BGM があるときは、BGM を除いた撮影時の音（dry.wav）の大きさで全体の上げ幅を決める。
+    # 全体で合わせると BGM の多い動画では BGM ごと持ち上がり、BGM の音量（gain）を下げても小さく聞こえない
+    dry = src.parent / "dry.wav"
+    if dry.exists():
+        r = run(["ffmpeg", "-hide_banner", "-i", str(dry), "-af", f"loudnorm=I={target}:print_format=json",
+                 "-f", "null", "-"])
+        if loudnorm_json(r.stderr)["input_i"] not in ("-inf", "inf"):
+            src = dry
     r = run(["ffmpeg", "-hide_banner", "-i", str(src), "-vn", "-af",
              f"loudnorm=I={target}:TP={TP_SET}:LRA=11:print_format=json", "-f", "null", "-"])
     m = loudnorm_json(r.stderr)
