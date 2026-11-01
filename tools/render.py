@@ -10,6 +10,7 @@
 """
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,13 @@ BGM_LOOP = 3.0                      # 曲が足りないときにつなぎ直す
 BGM_GAIN = -20                      # 素のBGMの音量（dB・plan の bgm[].gain で上書き）。声のある区間はサイドチェーンでさらに下げる
 CHAPTER_BG, CHAPTER_INK = "0xFFF6EC", "0x5A4636"
 TP_SET = -2.0                       # AAC にするとピークが少し上がるので、規定（−1.5 dBTP）より低めに合わせる
+TP_MAX = -1.5                       # 書き出したファイルのピークの上限（dBTP）。超えたら書き出し直す
 DEFAULT_DUR = {"opening": 4.0, "chapter": 2.5, "ending": 5.0}
+# HDR（iPhone 12 以降の HLG など）を SDR（Rec.709）に変換する。変換しないと色が薄く白っぽくなる。
+# hable は暗く、mobius（基準白 203nit）が SDR の素材と並べていちばん自然だった
+HDR_TRC = ("arib-std-b67", "smpte2084")
+TONEMAP = ("zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0,"
+           "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
 
 
 def font(name):
@@ -60,7 +67,8 @@ def probe(path):
         if abs(int(sd.get("rotation", 0))) in (90, 270):
             w, h = h, w
     return {"w": w, "h": h, "dur": float(d["format"]["duration"]),
-            "audio": any(s["codec_type"] == "audio" for s in d["streams"])}
+            "audio": any(s["codec_type"] == "audio" for s in d["streams"]),
+            "hdr": v.get("color_transfer") in HDR_TRC}
 
 
 def find_src(name, title):
@@ -150,10 +158,16 @@ class Renderer:
                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
         same = (info["h"] > info["w"]) == (self.H > self.W)
         fit = sec.get("fit", "auto")
-        v = f"[0:v]setpts=(PTS-STARTPTS)/{speed},fps={FPS}"
+        v = f"[0:v]setpts=(PTS-STARTPTS)/{speed},fps={FPS}" + (f",{TONEMAP}" if info["hdr"] else "")
         if fit == "blur" or (fit == "auto" and not same):
             low = info["w"] * info["h"] < self.W * self.H * 0.6
-            fg = f"scale={self.W}:{self.H}:force_original_aspect_ratio=decrease" + (",unsharp=5:5:0.5" if low else "")
+            # crossAspect：向きの違う素材の長辺を 短辺×r まで切って大きく見せる（1.0 で正方形。plan か各カットで指定・0 で切らない）
+            # crossPos：切り取る位置（0＝左／上・0.5＝中央・1＝右／下。カットごとに指定）
+            r = sec.get("crossAspect", self.plan.get("crossAspect"))
+            pos = sec.get("crossPos", 0.5)
+            crop = (f"crop='min(iw\\,ih*{r})':'min(ih\\,iw*{r})':'(iw-ow)*{pos}':'(ih-oh)*{pos}',"
+                    if r else "")
+            fg = crop + f"scale={self.W}:{self.H}:force_original_aspect_ratio=decrease" + (",unsharp=5:5:0.5" if low else "")
             vf = (f"{v},split[s1][s2];{self.cover('s1', 'bg', blur=True)};[s2]{fg},setsar=1[fg];"
                   f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
         else:
@@ -191,8 +205,9 @@ class Renderer:
             if bg.startswith("blur:"):
                 src = find_src(bg[5:], self.plan["title"])
                 still = self.tmp / f"still_{kind}.png"
-                run(["ffmpeg", "-v", "error", "-y", "-ss", f"{probe(src)['dur'] / 2:.2f}", "-i", str(src),
-                     "-frames:v", "1", str(still)])
+                info = probe(src)
+                run(["ffmpeg", "-v", "error", "-y", "-ss", f"{info['dur'] / 2:.2f}", "-i", str(src),
+                     *(["-vf", TONEMAP] if info["hdr"] else []), "-frames:v", "1", str(still)])
                 args += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur}", "-i", still.name]
                 base = self.cover("0:v", "base", blur=True)
             else:
@@ -281,14 +296,29 @@ def loudnorm_args(src, target):
             f"aresample=48000")
 
 
+def true_peak(path):
+    r = run(["ffmpeg", "-hide_banner", "-i", str(path), "-vn", "-af", "loudnorm=print_format=json",
+             "-f", "null", "-"])
+    return float(loudnorm_json(r.stderr)["input_tp"])
+
+
 def encode(src, dst, size, crf, preset, af):
     dst.parent.mkdir(parents=True, exist_ok=True)
-    run(["ffmpeg", "-v", "error", "-y", "-i", str(src),
-         "-vf", f"scale={size[0]}:{size[1]}:flags=lanczos,format=yuv420p", "-af", af,
-         "-c:v", "libx264", "-profile:v", "high", "-preset", preset, "-crf", str(crf),
-         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-         "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-         "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", str(dst)])
+    # 割れた大きな音（手でたたく音など）は AAC にすると数 dB はみ出すことがある。
+    # 書き出し後にピークを測り、はみ出した分だけリミッターの上限を下げて書き出し直す（最大3回）
+    for _ in range(3):
+        run(["ffmpeg", "-v", "error", "-y", "-i", str(src),
+             "-vf", f"scale={size[0]}:{size[1]}:flags=lanczos,format=yuv420p", "-af", af,
+             "-c:v", "libx264", "-profile:v", "high", "-preset", preset, "-crf", str(crf),
+             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+             "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+             "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", str(dst)])
+        over = true_peak(dst) - TP_MAX
+        if over <= 0:
+            return
+        limit = float(re.search(r"alimiter=limit=([0-9.]+)", af).group(1)) * 10 ** (-(over + 0.3) / 20)
+        af = re.sub(r"alimiter=limit=[0-9.]+", f"alimiter=limit={limit:.4f}", af)
+        print(f"  ピークが {over:.1f} dB はみ出したので、リミッターを下げて書き出し直します")
 
 
 def report(path, target):
