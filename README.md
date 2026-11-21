@@ -10,17 +10,22 @@
 
 | もの | 備考 |
 |---|---|
-| macOS | テロップにヒラギノ（macOS 標準フォント）を使います |
+| macOS または Windows | テロップは Mac ではヒラギノ、Windows では BIZ UDゴシック（なければ游ゴシック・メイリオ）を自動で使います |
 | [Claude Code](https://claude.com/claude-code) | デスクトップアプリの Code タブ、またはターミナル版 |
-| ffmpeg | `brew install ffmpeg` |
-| Python 3 | 標準ライブラリだけで動きます |
+| ffmpeg | Mac：`brew install ffmpeg`／Windows：`winget install Gyan.FFmpeg` |
+| Python 3 | 標準ライブラリだけで動きます。Windows：`winget install Python.Python.3.12`（コマンドは `python3` の代わりに `python`） |
+
+開発者が動かして確かめているのは Mac です。Windows はフォントの探し方とパスの扱いを対応させていますが、実機での確認はこれからです。
 
 ## はじめかた
 
 1. このリポジトリを手元にコピーする（GitHub の「Code」→「Download ZIP」、または `git clone`）。
 2. `素材フォルダ.txt` に、動画素材を置くフォルダの場所を1行で書く（例：`~/Movies/家族ムービー素材`）。
 3. `指示書/家族情報.md` の表を、自分の家族の呼び方・誕生日に書き換える。
-4. 写真アプリから、使いたい動画を「未編集のオリジナルを書き出す」で素材フォルダへ書き出す（撮影日時が残ります）。
+4. 使いたい動画を、撮影日時が残る形で素材フォルダへ入れる。
+   - Mac：写真アプリで「ファイル」→「書き出す」→「未編集のオリジナルを書き出す」
+   - Windows（iPhone）：iPhone の「設定」→「写真」→「MacまたはPCに転送」を「元のフォーマットのまま」にし、USB でつないで「フォト」アプリの「インポート」か、エクスプローラーの `DCIM` からコピー
+   - Windows（Android）：USB でつなぎ、エクスプローラーで `DCIM/Camera` からコピー
 5. Claude Code でこのフォルダを開き、「素材台帳を作って」と頼む。
 6. `指示書/編集指示書テンプレート.md` をコピーして `指示書/<作品名>_指示書.md` を作り、「`指示書/<作品名>_指示書.md` のとおりに編集して」と頼む。
 

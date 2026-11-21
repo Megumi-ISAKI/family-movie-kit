@@ -10,6 +10,7 @@
 """
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -41,14 +42,30 @@ TONEMAP = ("zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobi
            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
 
 
+FONT_DIRS = [Path("/System/Library/Fonts"), Path("/Library/Fonts"), Path.home() / "Library/Fonts",   # macOS
+             Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",                                  # Windows
+             Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Microsoft/Windows/Fonts"]
+# ヒラギノがない環境（Windows）で代わりに使うフォント（ファイル名・先にあるものを使う）
+FONT_FALLBACK = {
+    "ヒラギノ丸ゴ ProN W4": ["BIZ-UDGothicR", "YuGothM", "meiryo", "msgothic"],
+    "ヒラギノ角ゴシック W6": ["BIZ-UDGothicB", "YuGothB", "meiryob", "msgothic"],
+}
+
+
 def font(name):
-    """フォント名（例：ヒラギノ丸ゴ ProN W4）から .ttc/.ttf を探す。macOS のファイル名は濁点が分解されていることがある。"""
-    want = unicodedata.normalize("NFC", name)
-    for d in (Path("/System/Library/Fonts"), Path("/Library/Fonts"), Path.home() / "Library/Fonts"):
-        for p in d.glob("*"):
-            if unicodedata.normalize("NFC", p.stem) == want:
-                return str(p)
-    sys.exit(f"フォントが見つかりません：{name}")
+    """フォント名（例：ヒラギノ丸ゴ ProN W4）から .ttc/.ttf を探す。macOS のファイル名は濁点が分解されていることがある。
+    ファイルのパスを直接書いてもよい。ヒラギノがない Windows では FONT_FALLBACK の日本語フォントを使う。"""
+    if Path(name).is_file():
+        return Path(name).as_posix()
+    files = [p for d in FONT_DIRS if d.is_dir() for p in d.glob("*") if p.suffix.lower() in (".ttc", ".ttf", ".otf")]
+    by_stem = {unicodedata.normalize("NFC", p.stem).lower(): p for p in files}
+    for want in [name] + FONT_FALLBACK.get(name, []):
+        p = by_stem.get(unicodedata.normalize("NFC", want).lower())
+        if p:
+            if want != name:
+                print(f"  {name} がないので {p.name} を使います")
+            return p.as_posix()   # Windows の C:\… は C:/… にする（ffmpeg のフィルターで \ を避ける）
+    sys.exit(f"フォントが見つかりません：{name}（plan.json の font にフォントファイルのパスを書いてもよい）")
 
 
 def run(cmd, cwd=None):
@@ -94,9 +111,18 @@ class Renderer:
         self.W, self.H = (1080, 1920) if plan["orientation"] == "portrait" else (1920, 1080)
         k = min(self.W, self.H) / 1080
         self.fs = {key: round(v * k) for key, v in FS.items()}
-        self.f_body = font(plan["font"]["body"])
-        self.f_title = font(plan["font"]["title"])
+        self.f_body = self.local_font(font(plan["font"]["body"]), "body")
+        self.f_title = self.local_font(font(plan["font"]["title"]), "title")
         self.ntext = 0
+
+    def local_font(self, path, role):
+        # Windows の C:/… はコロンが ffmpeg のフィルターの区切りと重なるので、作業フォルダへコピーしてファイル名で指定する
+        # （テロップの文字ファイルと同じく、ffmpeg は作業フォルダで動かす）
+        if ":" not in path:
+            return path
+        dst = self.tmp / f"font_{role}{Path(path).suffix.lower()}"
+        shutil.copyfile(path, dst)
+        return dst.name
 
     def textfile(self, text):
         self.ntext += 1
