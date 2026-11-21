@@ -47,11 +47,15 @@ def children():
 
 
 def who(shot_date, kids):
-    """撮影日に一番新しく生まれている子と、その月齢。"""
+    """撮影日に生まれている子と、その月齢（下の子から）。"""
     born = [k for k in kids if k[1] <= shot_date]
     if not born:
         return "誕生前"
-    name, bd = born[-1]
+    # 下の子が生まれた後は、誰が映っているかは日付では決まらないので全員の月齢を並べる
+    return "・".join(age(name, bd, shot_date) for name, bd in reversed(born))
+
+
+def age(name, bd, shot_date):
     days = (shot_date - bd).days
     if days < 31:
         return f"{name}（生後{days}日）"
@@ -117,6 +121,16 @@ def fmt_dur(sec):
     return f"{int(sec // 60)}:{sec % 60:04.1f}"
 
 
+def label(n):
+    """0→A … 25→Z、26→AA、27→AB …（まとまりの名前）。"""
+    s = ""
+    n += 1
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(ord("A") + r) + s
+    return s
+
+
 def main():
     src = source_dir()
     if not src.exists():
@@ -138,7 +152,7 @@ def main():
         d = r["shot"].date()
         if prev is not None and (d - prev).days >= GAP_DAYS:
             group += 1
-        r["group"] = chr(ord("A") + group)
+        r["group"] = label(group)
         prev = d
 
     portrait = sum(r["h"] > r["w"] for r in rows)
@@ -181,7 +195,7 @@ def main():
             f"| {r['fps']} | {r['model']} | {'・'.join(notes)} |"
         )
     lines += ["", "## まとまり", "", "| まとまり | 期間 | 本数 | 合計 |", "|---|---|---|---|"]
-    for g in sorted({r["group"] for r in rows}):
+    for g in dict.fromkeys(r["group"] for r in rows):   # 撮影日時順
         gs = [r for r in rows if r["group"] == g]
         dated = [r["shot"] for r in gs if r["shot"]]
         span = f"{min(dated):%Y-%m-%d} 〜 {max(dated):%Y-%m-%d}" if dated else "撮影日なし"

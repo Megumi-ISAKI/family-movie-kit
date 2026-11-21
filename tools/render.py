@@ -3,7 +3,7 @@
 
 使い方：
   python3 tools/render.py <作品名>           … プレビュー（作業/<作品名>/preview_<版>.mp4・540×960）
-  python3 tools/render.py <作品名> --final   … 本番（plan.json の exports どおり 成果物/ へ）。終わったらプレビューを削除する
+  python3 tools/render.py <作品名> --final   … 本番（plan.json の exports どおり 成果物フォルダ.txt の場所の 標準/・軽量/ へ）。終わったらプレビューを削除する
   オプション：--tmp <フォルダ>（中間ファイルの置き場所。既定は OS の一時フォルダ）
 
 数値の既定は 指示書/編集ルール.md と1対1（文字の大きさ・フェードの長さ・ラウドネスなど）。
@@ -18,7 +18,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-from sources import ROOT, source_dir, used_dir, videos
+from sources import ROOT, output_dir, source_dir, used_dir, videos
 
 FPS = 30
 SAFE = 0.06                         # セーフエリア（端から6%）
@@ -111,6 +111,11 @@ class Renderer:
         return (f"drawtext=fontfile={q(fnt)}:textfile={q(self.textfile(text))}:fontsize={size}:"
                 f"fontcolor={color}:{style}:line_spacing={size // 4}:x={x}:y={y}:"
                 f"alpha={q(alpha)}:enable={q(f'between(t,{start},{end})')}")
+
+    def fit(self, text, size):
+        # 1行が画面の幅（左右 6% のセーフエリアの内側）に収まるまで文字を小さくする。全角1字≒文字の大きさ・半角は半分で見積もる
+        width = sum(1.0 if ord(ch) > 0x2000 else 0.55 for ch in text)
+        return min(size, int(self.W * 0.88 / max(width, 1)))
 
     def cover(self, label_in, label_out, blur=False):
         f = f"[{label_in}]scale={self.W}:{self.H}:force_original_aspect_ratio=increase,crop={self.W}:{self.H}"
@@ -214,7 +219,8 @@ class Renderer:
                 args += ["-f", "lavfi", "-i", f"color=c={bg}:s={self.W}x{self.H}:r={FPS}:d={dur}"]
                 base = "[0:v]null[base]"
             start = 0.4 if kind == "opening" else 0.3
-            layers = [self.drawtext(sec["text"], self.f_title, self.fs["title"] if kind == "opening" else self.fs["chapter"],
+            size = self.fit(sec["text"], self.fs["title"] if kind == "opening" else self.fs["chapter"])
+            layers = [self.drawtext(sec["text"], self.f_title, size,
                                     "(w-text_w)/2", "h*0.45-text_h", start, dur, fade=0.6)]
             if sec.get("sub"):
                 layers.append(self.drawtext(sec["sub"], self.f_body, self.fs["sub"], "(w-text_w)/2",
@@ -330,7 +336,7 @@ def report(path, target):
     m = loudnorm_json(r.stderr)
     tags = json.dumps(info["format"].get("tags", {}), ensure_ascii=False)
     gps = "location" in tags.lower()
-    print(f"  {path.relative_to(ROOT)}：{v['width']}×{v['height']}・{v['r_frame_rate']}fps・"
+    print(f"  {path.parent.name}/{path.name}：{v['width']}×{v['height']}・{v['r_frame_rate']}fps・"
           f"{float(info['format']['duration']):.1f}秒・{float(info['format']['size']) / 1e6:.1f}MB・"
           f"{m['input_i']} LUFS・ピーク {m['input_tp']} dBTP・位置情報 {'あり ❌' if gps else 'なし ✅'}")
 
@@ -363,9 +369,9 @@ def main():
     ver = plan["version"]
     if a.final:
         for e in plan["exports"]:
-            dst = ROOT / e["name"]
+            dst = output_dir() / e["name"]
             if dst.exists():
-                sys.exit(f"{dst.relative_to(ROOT)} は既にあります。版を上げてください（上書きしない）")
+                sys.exit(f"{dst} は既にあります。版を上げてください（上書きしない）")
             encode(assembled, dst, e["size"], e["crf"], "medium", af)
             report(dst, plan.get("loudness", -16))
         for pv in work.glob("preview_*.mp4"):   # 完成品ができたらプレビューは消す（編集ルール §9）
