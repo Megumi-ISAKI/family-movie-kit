@@ -18,7 +18,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-from sources import ROOT, output_dir, source_dir, used_dir, videos
+from sources import ROOT, bgm_path, output_dir, source_dir, used_dir, videos
 
 FPS = 30
 SAFE = 0.06                         # セーフエリア（端から6%）
@@ -244,7 +244,7 @@ class Renderer:
             total = off + segs[i][1]
         bgm = self.plan.get("bgm", [])
         if bgm:
-            src = ROOT / bgm[0]["src"]
+            src = bgm_path(bgm[0]["src"])
             start = bgm[0].get("from", 0)
             # 曲が動画より短ければ、同じ曲をクロスフェードでつないで足りる長さにする（編集ルール §6）
             length = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
